@@ -28,6 +28,24 @@ var iconColors = map[string]string{
 
 const iconDefault = "#9A9A9A"
 
+// tileColors are the tiles Rex sets agents' icons on, as its sidebar does
+// (Claude's orange is measured from Rex's), and the icon's color on each.
+var tileColors = map[string][2]string{
+	"claude": {"#E5683D", "#FFFFFF"}, "codex": {"#ECECF1", "#16161A"},
+	"gemini": {"#3B6FE0", "#FFFFFF"}, "opencode": {"#2A2A31", "#E8E8E8"},
+}
+
+var tileDefault = [2]string{"#4A4D57", "#FFFFFF"}
+
+// tileFor is the tile color for an icon, and the icon's color on it.
+func tileFor(name string) (tile, ink string) {
+	t, ok := tileColors[name]
+	if !ok {
+		t = tileDefault
+	}
+	return t[0], t[1]
+}
+
 // iconFor picks the icon Rex would show for a pane: its agent, else its
 // foreground program, else the terminal.
 func iconFor(app, process string) string {
@@ -164,7 +182,8 @@ func transmit(id uint32, png []byte) string {
 // (two terminal cells), and caches it. It returns the PNG's path, or "".
 func (s *iconSet) export(name, color string) string { return exportIcon(name, color, 96, 48, 36) }
 
-// squareIcon is a glyph alone on a square, for the Rune view: its path, or "".
+// squareIcon is a glyph alone on a square, for the Rune view, drawn in the
+// color it takes on its tile: its path, or "" (the view draws a letter tile).
 func squareIcon(name string) string {
 	if runtime.GOOS != "darwin" {
 		return ""
@@ -173,13 +192,10 @@ func squareIcon(name string) string {
 		return ""
 	}
 	if !strings.Contains(" "+strings.Join(strings.Fields(iconNames), " ")+" ", " "+name+" ") {
-		name = "terminal"
+		return ""
 	}
-	color := iconColors[name]
-	if color == "" {
-		color = iconDefault
-	}
-	return exportIcon(name, color, 64, 64, 56)
+	_, ink := tileFor(name)
+	return exportIcon(name, ink, 64, 64, 56)
 }
 
 func exportIcon(name, color string, W, H, S int) string {

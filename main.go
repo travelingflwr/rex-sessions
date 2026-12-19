@@ -281,6 +281,7 @@ type jsonAgent struct {
 	App     string `json:"app"`
 	Icon    string `json:"icon"`
 	IconPNG string `json:"icon_png,omitempty"`
+	Tile    string `json:"icon_tile"`
 	State   string `json:"state"`
 	Msg     string `json:"msg,omitempty"`
 	Age     string `json:"age"`
@@ -503,8 +504,9 @@ func agentJSON(a agent, group, host string, icons map[string]string) jsonAgent {
 	if state == "" {
 		state = "idle"
 	}
+	tile, _ := tileFor(icon)
 	return jsonAgent{Block: a.ID, Session: a.Session.ID, Window: a.Window, Group: group, Name: a.name(),
-		App: a.App, Icon: icon, IconPNG: icons[icon], State: state, Msg: a.Msg, Age: age, Host: host}
+		App: a.App, Icon: icon, IconPNG: icons[icon], Tile: tile, State: state, Msg: a.Msg, Age: age, Host: host}
 }
 
 // saveLast keeps the latest list --json in the cache, so a UI can paint it

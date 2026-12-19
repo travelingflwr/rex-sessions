@@ -86,7 +86,7 @@ pub struct Worktree { project: String, path: String, branch: String }
 pub struct Remote { label: String, icon: String, spaces: Vec<Space> }
 
 #[derive(Clone, Default, PartialEq)]
-pub struct Agent { block: String, session: String, window: String, group: String, name: String, icon_png: String, app: String, state: String, msg: String, age: String, host: String }
+pub struct Agent { block: String, session: String, window: String, group: String, name: String, icon_png: String, tile: String, app: String, state: String, msg: String, age: String, host: String }
 
 /// One thing the keyboard can land on.
 #[derive(Clone, PartialEq)]
@@ -172,7 +172,7 @@ impl Nav {
         let down: Vec<String> = arr("down").iter().filter_map(|x| x.as_str().map(String::from)).collect();
         let agents: Vec<Agent> = arr("agents").iter().map(|x| Agent {
             block: s(x, "block"), session: s(x, "session"), window: s(x, "window"), group: s(x, "group"),
-            name: s(x, "name"), icon_png: s(x, "icon_png"), app: s(x, "app"), state: s(x, "state"), msg: s(x, "msg"), age: s(x, "age"), host: s(x, "host"),
+            name: s(x, "name"), icon_png: s(x, "icon_png"), tile: s(x, "icon_tile"), app: s(x, "app"), state: s(x, "state"), msg: s(x, "msg"), age: s(x, "age"), host: s(x, "host"),
         }).collect();
         for a in &agents {
             if !a.icon_png.is_empty() && !self.icons.contains_key(&a.icon_png) && let Some(px) = load_png(&a.icon_png) {
@@ -589,11 +589,22 @@ fn host_header(icon: &str, label: &str) -> El {
         .child(el().size(7.0, 7.0).radius(3.5).fill(c(GREEN)))
 }
 
+/// Whether a "#rrggbb" colour is light enough to want dark ink on it.
+fn light(hex: &str) -> bool {
+    let h = hex.trim_start_matches('#');
+    let ch = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f32;
+    0.299 * ch(0) + 0.587 * ch(2) + 0.114 * ch(4) > 160.0
+}
+
+/// An agent's icon as Rex's sidebar draws it: Rex's own glyph on a tile in the agent's colour,
+/// or the first letter of its program on one when Rex has no glyph for it.
 fn icon_of(a: &Agent, icons: &HashMap<String, Pixels>) -> El {
+    let tile = if a.tile.is_empty() { "#4a4d57" } else { a.tile.as_str() };
+    let r = row().size(22.0, 22.0).radius(6.0).fill(c(tile)).center();
     match icons.get(&a.icon_png) {
-        Some(px) => el().size(18.0, 18.0).pixels(px),
-        None => row().size(18.0, 18.0).radius(5.0).fill(c(LINE)).center()
-            .child(t(a.app.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), 10.0, 700.0, DIM)),
+        Some(px) => r.child(el().size(15.0, 15.0).pixels(px)),
+        None => r.child(t(a.app.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default(),
+            12.0, 700.0, if light(tile) { "#16161a" } else { "#ffffff" })),
     }
 }
 
