@@ -30,6 +30,7 @@ const usage = `rexs: Rex Sessions, a switcher for every Rex session and agent
   rexs session NAME [DIR]         new session (in DIR, else home)
   rexs peek BLOCK [--host H]      the last lines a pane shows
   rexs say BLOCK TEXT [--host H]  type TEXT into a pane and press Enter
+  rexs doctor     check the setup, and say how to fix what isn't right
   rexs --version`
 
 func main() {
@@ -52,6 +53,8 @@ func main() {
 			os.Setenv("REXS_CLIENT", arg(3)) // the app that opened the switcher
 		}
 		err = run()
+	case "doctor":
+		err = doctor()
 	case "-V", "--version", "version":
 		fmt.Println("rexs", version)
 	case "-h", "--help", "help":
@@ -250,15 +253,17 @@ func printTree() error {
 // The JSON a UI draws from: the spaces (a row per session), worktrees with
 // no session yet, and the agents, the ones that need you first.
 type jsonSpace struct {
-	Session string `json:"session"`
-	Window  string `json:"window"`
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	Root    string `json:"root"`
-	Branch  string `json:"branch"`
-	Dirty   bool   `json:"dirty"`
-	State   string `json:"state"`
-	Here    bool   `json:"here"`
+	Session string  `json:"session"`
+	Window  string  `json:"window"`
+	Name    string  `json:"name"`
+	Project string  `json:"project"`
+	Root    string  `json:"root"`
+	Branch  string  `json:"branch"`
+	Dirty   bool    `json:"dirty"`
+	State   string  `json:"state"`
+	Here    bool    `json:"here"`
+	PR      *prInfo `json:"pr,omitempty"`
+	path    string  // the worktree, to look up its pull request
 }
 
 type jsonWorktree struct {
@@ -314,7 +319,7 @@ func printJSON() error {
 			sp := jsonSpace{Session: r.sess.ID, Window: r.sess.Active, Name: spaceName(r), Project: r.project.Name,
 				Root: r.project.Root, State: r.sess.State, Here: r.sess.ID == here}
 			if r.project.Root != "" {
-				sp.Branch, sp.Dirty = r.wt.Branch, r.wt.Dirty
+				sp.Branch, sp.Dirty, sp.path = r.wt.Branch, r.wt.Dirty, r.wt.Path
 			}
 			names[r.sess.ID] = sp.Name
 			out.Spaces = append(out.Spaces, sp)
@@ -322,6 +327,15 @@ func printJSON() error {
 			out.Worktrees = append(out.Worktrees, jsonWorktree{Project: r.project.Name, Path: r.wt.Path, Branch: r.wt.Branch})
 		}
 	}
+	// Pull requests for the branches here, asked while the other hosts answer.
+	want := map[string]string{}
+	for _, sp := range out.Spaces {
+		if sp.path != "" {
+			want[sp.path] = sp.Branch
+		}
+	}
+	prs := make(chan map[string]*prInfo, 1)
+	go func() { prs <- pullRequests(want) }()
 	icons := map[string]string{}
 	for _, a := range agents(ss) {
 		group := names[a.Session.ID]
@@ -345,6 +359,10 @@ func printJSON() error {
 			out.Agents = append(out.Agents, agentJSON(a, h.Host.Label+" · "+label[a.Session.ID], h.Host.Label, icons))
 		}
 		out.Remotes = append(out.Remotes, r)
+	}
+	found := <-prs
+	for i := range out.Spaces {
+		out.Spaces[i].PR = found[out.Spaces[i].path]
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

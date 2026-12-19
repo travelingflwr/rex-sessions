@@ -5,7 +5,8 @@
 //! A tap on a session goes there and closes. A tap on an agent opens it: its last lines,
 //! refreshed every second, a field to send it a message without leaving, and Go to pane.
 //! Keys: ↑↓ or j k move, Enter goes, Space or → opens an agent, r replies, Tab hops between
-//! the halves, n or + starts a worktree (or a session, outside git), Esc backs out, q closes.
+//! the halves, 1–9 go to that agent's pane, n or + starts a worktree (or a session, outside
+//! git), Esc backs out, q closes.
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -14,7 +15,7 @@ use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{Color, Cx, El, Key, KeyEvent, Pixels, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
+use rune::{Color, Cx, El, Icon, Key, KeyEvent, Pixels, ScrollSpec, TextEdit, TextStyle, col, el, icon, row, text, text_input};
 use serde_json::Value;
 
 fn c(hex: &str) -> Color { rune::color::hex(hex).expect("a colour") }
@@ -34,6 +35,18 @@ const BLUE: &str = "#7fa6f8";
 const GREEN: &str = "#74c98d";
 const TAN: &str = "#d3b98a";
 const RED: &str = "#ef7d7d";
+const RED_BG: &str = "#3a1c1c";
+const GREEN_BG: &str = "#1b3324";
+const BLUE_BG: &str = "#1d2840";
+const PURPLE: &str = "#b79cf2";
+const PURPLE_BG: &str = "#2a2140";
+
+/// A pull request: two branch ends and the arrow back into the base.
+static PR_ICON: Icon = Icon { name: "rexs-pr", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="3.5" r="1.8"/><circle cx="4" cy="12.5" r="1.8"/><path d="M4 5.3v5.4"/><circle cx="12" cy="12.5" r="1.8"/><path d="M12 10.7V6.5a2 2 0 0 0-2-2H7.5"/><path d="M9 3 7.5 4.5 9 6"/></g>"# };
+/// Merged: a branch curving back into the line it came from.
+static MERGED_ICON: Icon = Icon { name: "rexs-merged", view: 16.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="3.5" r="1.8"/><circle cx="4" cy="12.5" r="1.8"/><path d="M4 5.3v5.4"/><circle cx="12" cy="9" r="1.8"/><path d="M4 5.3c0 2.4 2.2 3.7 6.2 3.7"/></g>"# };
+static CHECK_ICON: Icon = Icon { name: "rexs-check", view: 16.0, body: r#"<path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"# };
+static CROSS_ICON: Icon = Icon { name: "rexs-cross", view: 16.0, body: r#"<path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"# };
 
 /// Badge colours, picked by the space's name.
 const BADGES: [&str; 8] = ["#3f9f8f", "#d9774b", "#5c7fd6", "#4f9a5d", "#8a6ad6", "#b8576b", "#3a8bb0", "#b08a35"];
@@ -60,7 +73,11 @@ static PEEK: Mutex<Option<(String, String)>> = Mutex::new(None);
 fn send(m: Msg) { if let Some(tx) = TX.get() { let _ = tx.lock().unwrap().send(m); } }
 
 #[derive(Clone, Default, PartialEq)]
-pub struct Space { session: String, window: String, name: String, root: String, branch: String, dirty: bool, state: String, here: bool }
+pub struct Space { session: String, window: String, name: String, root: String, branch: String, dirty: bool, state: String, here: bool, pr: Option<Pr> }
+
+/// A session's pull request, as `rexs` judged it: state is one verdict, the most pressing.
+#[derive(Clone, Default, PartialEq)]
+pub struct Pr { number: i64, state: String, title: String }
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Worktree { project: String, path: String, branch: String }
@@ -69,7 +86,7 @@ pub struct Worktree { project: String, path: String, branch: String }
 pub struct Remote { label: String, icon: String, spaces: Vec<Space> }
 
 #[derive(Clone, Default, PartialEq)]
-pub struct Agent { block: String, session: String, window: String, group: String, name: String, icon_png: String, app: String, state: String, age: String, host: String }
+pub struct Agent { block: String, session: String, window: String, group: String, name: String, icon_png: String, app: String, state: String, msg: String, age: String, host: String }
 
 /// One thing the keyboard can land on.
 #[derive(Clone, PartialEq)]
@@ -130,8 +147,10 @@ fn s(v: &Value, k: &str) -> String { v.get(k).and_then(Value::as_str).unwrap_or_
 fn b(v: &Value, k: &str) -> bool { v.get(k).and_then(Value::as_bool).unwrap_or(false) }
 
 fn space_of(x: &Value) -> Space {
+    let pr = x.get("pr").filter(|p| p.is_object()).map(|p| Pr {
+        number: p.get("number").and_then(Value::as_i64).unwrap_or(0), state: s(p, "state"), title: s(p, "title") });
     Space { session: s(x, "session"), window: s(x, "window"), name: s(x, "name"), root: s(x, "root"), branch: s(x, "branch"),
-        dirty: b(x, "dirty"), state: s(x, "state"), here: b(x, "here") }
+        dirty: b(x, "dirty"), state: s(x, "state"), here: b(x, "here"), pr }
 }
 
 impl Nav {
@@ -153,7 +172,7 @@ impl Nav {
         let down: Vec<String> = arr("down").iter().filter_map(|x| x.as_str().map(String::from)).collect();
         let agents: Vec<Agent> = arr("agents").iter().map(|x| Agent {
             block: s(x, "block"), session: s(x, "session"), window: s(x, "window"), group: s(x, "group"),
-            name: s(x, "name"), icon_png: s(x, "icon_png"), app: s(x, "app"), state: s(x, "state"), age: s(x, "age"), host: s(x, "host"),
+            name: s(x, "name"), icon_png: s(x, "icon_png"), app: s(x, "app"), state: s(x, "state"), msg: s(x, "msg"), age: s(x, "age"), host: s(x, "host"),
         }).collect();
         for a in &agents {
             if !a.icon_png.is_empty() && !self.icons.contains_key(&a.icon_png) && let Some(px) = load_png(&a.icon_png) {
@@ -178,6 +197,13 @@ impl Nav {
         for r in &self.remotes { v.extend(r.spaces.iter().map(|s| Item::Space(r.label.clone(), s.clone()))); }
         v.extend(self.agents.iter().cloned().map(Item::Agent));
         v
+    }
+
+    /// The pull request of the session the keyboard is on, if it has one.
+    fn selected_pr(&self) -> Option<&Pr> {
+        let k = self.sel.as_deref()?;
+        let mut all = self.spaces.iter().map(|s| (String::new(), s)).chain(self.remotes.iter().flat_map(|r| r.spaces.iter().map(move |s| (r.label.clone(), s))));
+        all.find(|(h, s)| format!("s:{h}:{}", s.session) == k).and_then(|(_, s)| s.pr.as_ref())
     }
 
     fn agent(&self, key: &str) -> Option<Agent> { self.agents.iter().find(|a| i_key(a) == key).cloned() }
@@ -298,6 +324,7 @@ impl Nav {
                     'k' => self.move_sel(-1),
                     'q' => crate::QUIT.store(true, Ordering::Relaxed),
                     'n' | '+' => self.open_new(),
+                    '1'..='9' => if let Some(a) = self.agents.get(ch as usize - '1' as usize) { go(&a.host, &a.session, &a.window, &a.block) },
                     ' ' => if let Some(k) = self.sel.clone().filter(|k| k.starts_with("a:")) { self.toggle_peek(k) },
                     'r' => if self.peek.clone().and_then(|k| self.agent(&k)).is_some_and(|a| a.state != "blocked") { self.reply.focused = true; self.reply.clear(); },
                     _ => {}
@@ -479,11 +506,75 @@ fn space_row(host: &str, sp: &Space, sel: bool, spin: f32) -> El {
     let mut r = pickable(row().key(key).role("button").label(sp.name.as_str()).focusable(true).h(40.0), sel, sp.here)
         .on_press(move |_: &mut Nav| go(&h, &session, &window, ""))
         .child(badge(&sp.name))
-        .child(t(sp.name.as_str(), 15.0, 500.0, TEXT).truncate().shrink().min_w(0.0))
+        // The name keeps a few letters whatever else the row carries; the branch gives way first.
+        .child(t(sp.name.as_str(), 15.0, 500.0, TEXT).truncate().shrink().min_w(64.0))
         .child(el().grow(1.0));
-    if !sp.branch.is_empty() { r = r.child(t(sp.branch.as_str(), 13.5, 400.0, DIM).truncate().shrink().min_w(0.0)); }
+    // A pull request stands for its branch (the footer names both when the row is picked).
+    match &sp.pr {
+        Some(pr) => r = r.child(pr_pill(pr)),
+        None if !sp.branch.is_empty() => r = r.child(t(sp.branch.as_str(), 13.5, 400.0, DIM).truncate().shrink_by(4.0).min_w(0.0)),
+        None => {}
+    }
     if sp.dirty { r = r.child(el().size(7.0, 7.0).radius(3.5).fill(c(TAN))); }
-    r.child(mark(&sp.state, spin))
+    r.child(row().w(18.0).justify_end().child(small_mark(&sp.state, spin)))
+}
+
+/// A session row's mark: the agent marks, with Needs you and Error as small chips (the
+/// Agents list below says them in words).
+fn small_mark(state: &str, spin: f32) -> El {
+    match state {
+        "blocked" => row().size(18.0, 18.0).radius(5.0).fill(c(AMBER_BG)).center().child(t("!", 12.5, 800.0, AMBER)),
+        "error" => row().size(18.0, 18.0).radius(5.0).fill(c(RED_BG)).center().child(t("!", 12.5, 800.0, RED)),
+        _ => mark(state, spin),
+    }
+}
+
+/// How a pull request's verdict looks: its icon, ink and chip, and a few words for the footer.
+fn pr_look(state: &str) -> (&'static Icon, &'static str, &'static str, &'static str) {
+    match state {
+        "conflict" => (&CROSS_ICON, RED, RED_BG, "has a conflict"),
+        "failing" => (&CROSS_ICON, RED, RED_BG, "CI failing"),
+        "changes" => (&PR_ICON, RED, RED_BG, "changes requested"),
+        "ready" => (&CHECK_ICON, GREEN, GREEN_BG, "approved, ready to merge"),
+        "approved" => (&PR_ICON, GREEN, GREEN_BG, "approved"),
+        "running" => (&PR_ICON, BLUE, BLUE_BG, "CI running"),
+        "review" => (&PR_ICON, AMBER, AMBER_BG, "waiting for review"),
+        "merged" => (&MERGED_ICON, PURPLE, PURPLE_BG, "merged"),
+        "closed" => (&PR_ICON, FAINT, "#ffffff08", "closed"),
+        _ => (&PR_ICON, DIM, "#ffffff0d", "draft"),
+    }
+}
+
+/// The pull request chip on a session row: its verdict's icon and colour, and its number.
+fn pr_pill(pr: &Pr) -> El {
+    let (ic, ink, bg, _) = pr_look(&pr.state);
+    row().h(20.0).px(5.0).gap(3.0).radius(6.0).fill(c(bg)).items_center()
+        .child(icon(ic, 12.0).color(c(ink)))
+        .child(t(format!("{}", pr.number), 12.0, 600.0, ink))
+}
+
+/// What the agents are up to, at a glance: a bar split by state, and the counts that matter.
+fn summary(agents: &[Agent]) -> El {
+    let count = |st: &str| agents.iter().filter(|a| a.state == st).count();
+    let (working, blocked, done, error) = (count("working"), count("blocked"), count("done"), count("error"));
+    let idle = agents.len() - working - blocked - done - error;
+    let mut bar = row().w_full().h(4.0).gap(2.0);
+    for (n, color) in [(blocked, AMBER), (error, RED), (working, BLUE), (done, GREEN), (idle, "#ffffff1f")] {
+        if n > 0 { bar = bar.child(el().grow(n as f32).h_full().radius(2.0).fill(c(color))); }
+    }
+    let mut words = row().w_full().gap(10.0).items_center();
+    let mut word = |n: usize, what: &str, color: &str, dot: El| {
+        if n > 0 {
+            words = std::mem::replace(&mut words, row()).child(row().gap(5.0).items_center().child(dot).child(t(format!("{n} {what}").trim_end().to_string(), 12.5, 500.0, color)));
+        }
+    };
+    // Words only for what needs you; the rest is a mark and a count, as on the rows.
+    word(blocked, "need you", AMBER, el().size(7.0, 7.0).radius(3.5).fill(c(AMBER)));
+    word(error, "", RED, el().size(7.0, 7.0).radius(3.5).fill(c(RED)));
+    word(working, "", DIM, el().size(9.0, 9.0).radius(4.5).border(1.5, c(BLUE)));
+    word(done, "", DIM, el().size(7.0, 7.0).radius(3.5).fill(c(GREEN)));
+    word(idle, "", FAINT, el().size(8.0, 8.0).radius(4.0).border(1.5, c(FAINT)));
+    col().w_full().px(16.0).pb(6.0).gap(7.0).child(bar).child(words.truncate())
 }
 
 fn host_header(icon: &str, label: &str) -> El {
@@ -503,18 +594,26 @@ fn icon_of(a: &Agent, icons: &HashMap<String, Pixels>) -> El {
     }
 }
 
-fn agent_row(n: &Nav, a: &Agent) -> El {
+fn agent_row(n: &Nav, a: &Agent, num: usize) -> El {
     let key = i_key(a);
     let open = n.peek.as_deref() == Some(key.as_str());
     let selected = n.sel.as_deref() == Some(key.as_str());
     let ink = if a.state == "idle" { DIM } else { TEXT };
     let k = key.clone();
-    let head = pickable(row().key(key).role("button").label(a.name.as_str()).focusable(true).h(38.0), selected && !open, false)
+    // What it's doing right now, under its name: Rex's latest word from the agent.
+    let mut words = col().shrink().min_w(0.0).gap(1.0).child(t(a.name.as_str(), 15.0, 500.0, ink).truncate().min_w(0.0));
+    if !a.msg.is_empty() && !open {
+        words = words.child(t(a.msg.as_str(), 12.0, 400.0, if a.state == "blocked" { AMBER } else { FAINT }).truncate().min_w(0.0));
+    }
+    let digit = if num <= 9 { format!("{num}") } else { String::new() };
+    let head = pickable(row().key(key).role("button").label(a.name.as_str()).focusable(true).h(if a.msg.is_empty() || open { 38.0 } else { 48.0 }), selected && !open, false)
         .on_press(move |n: &mut Nav| n.toggle_peek(k.clone()))
+        .child(row().w(8.0).ml(-3.0).mr(-5.0).child(t(digit, 10.5, 500.0, FAINT)))
         .child(icon_of(a, &n.icons))
-        .child(t(a.name.as_str(), 15.0, 500.0, ink).truncate().shrink().min_w(0.0))
+        .child(words)
         .child(el().grow(1.0))
-        .child(t(a.age.as_str(), 13.0, 400.0, FAINT))
+        // Waiting on you: the chip says so, and how long matters less than the room for its name.
+        .child(t(if a.state == "blocked" { "" } else { a.age.as_str() }, 13.0, 400.0, FAINT))
         .child(row().w(if a.state == "blocked" { 84.0 } else { 18.0 }).justify_end().child(mark(&a.state, n.spin)));
     if !open { return head; }
     col().w_full().radius(12.0).fill(c(CARD)).border(1.0, c(if selected { SEL_EDGE } else { LINE })).pb(10.0)
@@ -611,25 +710,31 @@ pub fn view(n: &Nav, cx: &mut Cx<Nav>) -> El {
         agents = agents.child(row().px(10.0).h(34.0).items_center().child(t("No agents running", 14.0, 400.0, FAINT)));
     }
     let mut last = "";
-    for a in &n.agents {
+    for (i, a) in n.agents.iter().enumerate() {
         if a.group != last {
             agents = agents.child(row().w_full().px(10.0).pt(if last.is_empty() { 0.0 } else { 10.0 }).h(28.0).items_center()
                 .child(t(a.group.as_str(), 13.0, 500.0, FAINT).truncate().shrink().min_w(0.0)));
             last = &a.group;
         }
-        agents = agents.child(agent_row(n, a));
+        agents = agents.child(agent_row(n, a, i + 1));
     }
 
     let footer = if !n.err.is_empty() { t(n.err.as_str(), 12.5, 400.0, RED) }
         else if !n.note.is_empty() { t(n.note.as_str(), 12.5, 500.0, if n.busy { DIM } else { TEXT }) }
         else if !n.loaded { t("Reading sessions…", 12.5, 400.0, FAINT) }
         else if n.peek.is_some() { t("r reply · ← back · ↵ go", 12.5, 400.0, FAINT) }
-        else { t("tap or ↵ go · tab agents · n new", 12.5, 400.0, FAINT) };
+        else if let Some(pr) = n.selected_pr() {
+            let (_, ink, _, words) = pr_look(&pr.state);
+            row().w_full().gap(6.0).child(t(format!("#{} {words}", pr.number), 12.5, 600.0, ink))
+                .child(t(pr.title.as_str(), 12.5, 400.0, DIM).truncate().shrink().min_w(0.0))
+        }
+        else { t("tap or ↵ go · 1–9 agent · n new", 12.5, 400.0, FAINT) };
 
     // No fill of its own: the pane's background shows, so the picture meets Rex's padding
     // around it without a seam.
     col().w_full().h_full()
         .child(header)
+        .child(if n.agents.is_empty() { el() } else { summary(&n.agents) })
         .child(col().w_full().child(spaces).scroll(ScrollSpec { stick_bottom: false }).shrink().min_h(0.0).max_h_frac(0.5))
         .child(el().h(1.0).w_full().mt(14.0).fill(c(LINE)))
         .child(section("Agents"))
