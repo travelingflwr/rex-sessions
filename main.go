@@ -418,8 +418,8 @@ func floatCommand(exe, client, here string) []string {
 		}
 	}
 	if pane := uiBin(exe); ui != "text" && pane != "" {
-		// The view scales with the terminal's text: 19.5 points of cell height is 100%.
-		env = append(env, "REXS_BIN="+exe, "REXS_ZOOM_CELL=19.5")
+		// The view scales with the terminal's text: 18.05 points of cell height is 100%.
+		env = append(env, "REXS_BIN="+exe, "REXS_ZOOM_CELL=18.05")
 		if font := rexDefault("Workspace.terminalFontName"); font != "" {
 			env = append(env, "REXS_FONT="+font)
 		}
