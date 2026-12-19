@@ -1,0 +1,24 @@
+[package]
+name = "rexs-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Rex Sessions drawn by Rune: the view rexs opens in a Rex pane"
+publish = false
+
+[[bin]]
+name = "rexs-ui"
+path = "src/main.rs"
+
+[dependencies]
+# Rune pins: apps build against a dev revision of Rune.
+rune = { git = "https://github.com/anomalyco/rune", rev = "545aefce7156b53db650752765d5a4f2e33256fa" }
+png = "0.18"
+libc = "0.2"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
