@@ -568,12 +568,15 @@ fn summary(agents: &[Agent]) -> El {
             words = std::mem::replace(&mut words, row()).child(row().gap(5.0).items_center().child(dot).child(t(format!("{n} {what}").trim_end().to_string(), 12.5, 500.0, color)));
         }
     };
-    // Words only for what needs you; the rest is a mark and a count, as on the rows.
+    // Words when there's room (one or two kinds); when crowded, words only for what needs
+    // you, and the rest is a mark and a count, as on the rows.
+    let roomy = [blocked, error, working, done, idle].iter().filter(|&&n| n > 0).count() <= 2;
+    let say = |w: &'static str| if roomy { w } else { "" };
     word(blocked, "need you", AMBER, el().size(7.0, 7.0).radius(3.5).fill(c(AMBER)));
-    word(error, "", RED, el().size(7.0, 7.0).radius(3.5).fill(c(RED)));
-    word(working, "", DIM, el().size(9.0, 9.0).radius(4.5).border(1.5, c(BLUE)));
-    word(done, "", DIM, el().size(7.0, 7.0).radius(3.5).fill(c(GREEN)));
-    word(idle, "", FAINT, el().size(8.0, 8.0).radius(4.0).border(1.5, c(FAINT)));
+    word(error, say("error"), RED, el().size(7.0, 7.0).radius(3.5).fill(c(RED)));
+    word(working, say("working"), DIM, el().size(9.0, 9.0).radius(4.5).border(1.5, c(BLUE)));
+    word(done, say("done"), DIM, el().size(7.0, 7.0).radius(3.5).fill(c(GREEN)));
+    word(idle, say("idle"), FAINT, el().size(8.0, 8.0).radius(4.0).border(1.5, c(FAINT)));
     col().w_full().px(16.0).pb(6.0).gap(7.0).child(bar).child(words.truncate())
 }
 
